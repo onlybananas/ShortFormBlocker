@@ -1,10 +1,15 @@
 package com.example.shortformblocker
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import androidx.fragment.app.Fragment
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
+import android.widget.Toast
 
 // TODO: Rename parameter arguments, choose names that match
 // the fragment initialization parameters, e.g. ARG_ITEM_NUMBER
@@ -35,6 +40,31 @@ class MetricsFragment : Fragment() {
     ): View? {
         // Inflate the layout for this fragment
         return inflater.inflate(R.layout.fragment_metrics, container, false)
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+
+        // Open the system Usage access screen so the user can grant access
+        view.findViewById<Button>(R.id.grantUsageAccessButton).setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(
+                    requireContext(),
+                    "Usage access settings aren't available on this device",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-check every time, since the user may be returning from Settings
+        val hasAccess = UsageStatsHelper.hasUsageAccess(requireContext())
+        view?.findViewById<View>(R.id.usageAccessCard)?.visibility =
+            if (hasAccess) View.GONE else View.VISIBLE
     }
 
     companion object {
