@@ -118,13 +118,12 @@
                     android:orientation="vertical"
                     android:padding="12dp">
 
-                    <!-- Chart (static image for now) -->
-                    <ImageView
-                        android:id="@+id/weeklyChartImageView"
+                    <!-- weekly usage chart (this week vs last week) -->
+                    <com.example.shortformblocker.UsageChartView
+                        android:id="@+id/weeklyChartView"
                         android:layout_width="match_parent"
                         android:layout_height="160dp"
-                        android:contentDescription="Weekly screen time chart"
-                        android:scaleType="fitXY"/>
+                        android:contentDescription="Weekly screen time chart" />
 
                     <!-- Day labels -->
                     <LinearLayout

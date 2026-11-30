@@ -207,11 +207,26 @@ class MetricsFragment : Fragment() {
         }
     }
 
-    // temporary: logging the final numbers until the chart is added (tag:MetricsFragment)
+    // splits the 14 days into this week and last week and draws them on the chart
     private fun showWeeklyUsage(totals: Map<LocalDate, Long>) {
-        totals.forEach { (day, total) ->
-            Log.d(TAG, "$day: ${UsageStatsHelper.formatDuration(total)}")
+        if (totals.isEmpty()) return
+
+        // totals always starts at last week's sunday and ends today
+        val lastWeekStart = totals.keys.min()
+        val thisWeekStart = lastWeekStart.plusWeeks(1)
+        val today = totals.keys.max()
+
+        // 7 values each, sun-sat
+        // days later this week haven't happened yet, so they're null (not drawn)
+        val thisWeek = (0L until 7L).map { i ->
+            val day = thisWeekStart.plusDays(i)
+            if (day.isAfter(today)) null else totals[day] ?: 0L
         }
+        val lastWeek = (0L until 7L).map { i ->
+            totals[lastWeekStart.plusDays(i)] ?: 0L
+        }
+
+        view?.findViewById<UsageChartView>(R.id.weeklyChartView)?.setData(thisWeek, lastWeek)
     }
 
     companion object {
