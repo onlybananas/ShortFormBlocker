@@ -13,6 +13,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.Toast
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
@@ -111,12 +116,101 @@ class MetricsFragment : Fragment() {
                 // user might've left the page while this was loading
                 if (!isAdded || view == null) return@post
 
-                // temporary: logging until the chart is added (tag:MetricsFragment)
-                usage.forEach { (day, apps) ->
-                    val total = apps.values.sum() // total time across all tracked apps
-                    Log.d(TAG, "$day: total=${UsageStatsHelper.formatDuration(total)} $apps")
-                }
+                syncWithFirestore(usage, lastWeekStart, today)
             }
+        }
+    }
+
+    // saves recent days to firestore and fills in older days from what was saved before
+    // (android only keeps ~7-10 days of usage, so firestore is how we remember last week)
+    private fun syncWithFirestore(
+        deviceUsage: Map<LocalDate, Map<String, Long>>,
+        lastWeekStart: LocalDate,
+        today: LocalDate
+    ) {
+        // daily totals from the phone, e.g. 2026-11-29 -> 720000
+        val deviceTotals = deviceUsage.mapValues { (_, apps) -> apps.values.sum() }
+
+        // not logged in -> just use what the phone has
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        if (uid == null) {
+            showWeeklyUsage(deviceTotals)
+            return
+        }
+
+        // users/{uid}/dailyUsage/{yyyy-MM-dd}
+        val usageRef = FirebaseFirestore.getInstance()
+            .collection("users").document(uid)
+            .collection("dailyUsage")
+
+        // dates are saved as yyyy-MM-dd text, which sorts the same as the actual dates
+        usageRef.whereGreaterThanOrEqualTo("date", lastWeekStart.toString())
+            .get()
+            .addOnSuccessListener { snapshot ->
+                // what was saved before: date -> total ms
+                val stored = snapshot.documents.associate { doc ->
+                    doc.id to (doc.getLong("totalMs") ?: 0L)
+                }
+
+                // keep whichever number is bigger for each day
+                // - a save from earlier today will be lower than the real total
+                // - a day android already deleted shows up as 0 on the phone
+                val merged = deviceTotals.mapValues { (day, total) ->
+                    maxOf(total, stored[day.toString()] ?: 0L)
+                }
+
+                saveRecentDays(usageRef, deviceUsage, stored, today)
+
+                if (!isAdded || view == null) return@addOnSuccessListener
+                showWeeklyUsage(merged)
+            }
+            .addOnFailureListener { e ->
+                // couldn't reach firestore -> fall back to the phone's numbers
+                Log.w(TAG, "failed to load saved usage", e)
+                if (!isAdded || view == null) return@addOnFailureListener
+                showWeeklyUsage(deviceTotals)
+            }
+    }
+
+    // writes the last 7 days (the phone still has full data for these) to firestore
+    private fun saveRecentDays(
+        usageRef: CollectionReference,
+        deviceUsage: Map<LocalDate, Map<String, Long>>,
+        stored: Map<String, Long>,
+        today: LocalDate
+    ) {
+        val oldestToSave = today.minusDays(6)
+        val batch = FirebaseFirestore.getInstance().batch()
+        var hasWrites = false
+
+        deviceUsage.forEach { (day, apps) ->
+            if (day.isBefore(oldestToSave)) return@forEach
+
+            // only write if the day is new or the total went up, so we don't waste writes
+            val total = apps.values.sum()
+            val saved = stored[day.toString()]
+            if (saved != null && total <= saved) return@forEach
+
+            val data = mapOf(
+                "date" to day.toString(),
+                "totalMs" to total,
+                "apps" to apps, // per app breakdown, e.g. {youtube=600000, instagram=120000}
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            batch.set(usageRef.document(day.toString()), data, SetOptions.merge())
+            hasWrites = true
+        }
+
+        // send all the writes at once
+        if (hasWrites) {
+            batch.commit().addOnFailureListener { e -> Log.w(TAG, "failed to save usage", e) }
+        }
+    }
+
+    // temporary: logging the final numbers until the chart is added (tag:MetricsFragment)
+    private fun showWeeklyUsage(totals: Map<LocalDate, Long>) {
+        totals.forEach { (day, total) ->
+            Log.d(TAG, "$day: ${UsageStatsHelper.formatDuration(total)}")
         }
     }
 
