@@ -313,6 +313,8 @@ class SettingsFragment : Fragment() {
 
         // Log out
         view.findViewById<View>(R.id.row_log_out).setOnClickListener {
+            // stop background tracking before logging out
+            UsageMonitorService.stop(requireContext())
             auth.signOut()
             val intent = Intent(requireContext(), AuthActivity::class.java)
             intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
