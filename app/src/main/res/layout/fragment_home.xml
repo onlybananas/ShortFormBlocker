@@ -75,13 +75,13 @@
                 </LinearLayout>
             </androidx.constraintlayout.widget.ConstraintLayout>
 
-            <!-- Block Short-Form Content -->
+            <!-- Tracked apps -->
             <TextView
                 android:id="@+id/blockTitleTextView"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="110dp"
-                android:text="Block Short-Form Content"
+                android:text="Your Apps"
                 android:textColor="#111111"
                 android:textSize="24sp"
                 android:textStyle="bold" />
@@ -91,7 +91,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Select apps to block Shorts or Reels"
+                android:text="Choose which apps to track"
                 android:textColor="#707070"
                 android:textSize="18sp" />
 
