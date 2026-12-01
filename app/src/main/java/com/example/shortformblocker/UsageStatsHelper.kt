@@ -69,15 +69,22 @@ object UsageStatsHelper {
     }
 
     // gives back foreground time (ms) per tracked app between start and end
+    fun usageForRange(context: Context, start: Long, end: Long): Map<String, Long> =
+        usageSnapshot(context, start, end).totals
+
+    // totals = time per app, openApps = tracked apps that are still open at the end of the range
+    // (for today, openApps is whatever tracked app is on screen right now)
+    data class UsageSnapshot(val totals: Map<String, Long>, val openApps: Set<String>)
+
     // log time when the app was opened -> log time when it closes -> add total time open
-    fun usageForRange(context: Context, start: Long, end: Long): Map<String, Long> {
+    fun usageSnapshot(context: Context, start: Long, end: Long): UsageSnapshot {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val totals = HashMap<String, Long>()    // app key -> total time
         val openSince = HashMap<String, Long>() // app key -> when it was opened
         val seen = HashSet<String>()            // apps we've already seen an event for
 
         // grab every app event in the range (null if we don't have access)
-        val events = usm.queryEvents(start, end) ?: return emptyMap()
+        val events = usm.queryEvents(start, end) ?: return UsageSnapshot(emptyMap(), emptySet())
 
         // reuse one event object instead of making a new one for every event
         val event = UsageEvents.Event()
@@ -110,7 +117,13 @@ object UsageStatsHelper {
         openSince.forEach { (key, from) ->
             if (cutoff > from) totals[key] = (totals[key] ?: 0L) + (cutoff - from)
         }
-        return totals
+        return UsageSnapshot(totals, openSince.keys.toSet())
+    }
+
+    // today's usage from midnight until now, plus which tracked app is open right now
+    fun todaySnapshot(context: Context): UsageSnapshot {
+        val midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        return usageSnapshot(context, midnight, System.currentTimeMillis())
     }
 
     // turns ms into something readable like "45m" or "1h 5m"
