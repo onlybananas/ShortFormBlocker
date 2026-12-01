@@ -1,15 +1,33 @@
 package com.example.shortformblocker
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
 import androidx.fragment.app.Fragment
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
+import android.widget.Toast
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
+import java.util.concurrent.Executors
 
 // TODO: Rename parameter arguments, choose names that match
 // the fragment initialization parameters, e.g. ARG_ITEM_NUMBER
 private const val ARG_PARAM1 = "param1"
 private const val ARG_PARAM2 = "param2"
+private const val TAG = "MetricsFragment"
 
 /**
  * A simple [Fragment] subclass.
@@ -20,6 +38,10 @@ class MetricsFragment : Fragment() {
     // TODO: Rename and change types of parameters
     private var param1: String? = null
     private var param2: String? = null
+
+    // Background thread for reading usage stats, and a handler to post results back to the UI
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +57,176 @@ class MetricsFragment : Fragment() {
     ): View? {
         // Inflate the layout for this fragment
         return inflater.inflate(R.layout.fragment_metrics, container, false)
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+
+        // Open the system Usage access screen so the user can grant access
+        view.findViewById<Button>(R.id.grantUsageAccessButton).setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(
+                    requireContext(),
+                    "Usage access settings aren't available on this device",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-check every time, since the user may be returning from Settings
+        val hasAccess = UsageStatsHelper.hasUsageAccess(requireContext())
+        view?.findViewById<View>(R.id.usageAccessCard)?.visibility =
+            if (hasAccess) View.GONE else View.VISIBLE
+
+        if (hasAccess) loadWeeklyUsage()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // kill the background thread when the fragment's gone so it doesn't leak
+        executor.shutdown()
+    }
+
+    // grabs usage for last week (sun-sat) and this week (sun-today) in the background
+    private fun loadWeeklyUsage() {
+        // use the app context in the background so its not holding onto the fragment/activity if the user leaves the page
+        val appContext = requireContext().applicationContext
+
+        // figure out which days to load. weeks start on sunday to match the SUN-SAT labels
+        val today = LocalDate.now()
+        val thisWeekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+        val lastWeekStart = thisWeekStart.minusWeeks(1)
+
+        // 14 days starting from last sunday, minus any days that haven't happened yet
+        val days = (0L until 14L)
+            .map { lastWeekStart.plusDays(it) }
+            .filter { !it.isAfter(today) }
+
+        // reading usage needs time to load, so keep it off the main (ui) thread
+        executor.execute {
+            val usage = UsageStatsHelper.usageForDays(appContext, days)
+
+            // views can only be touched on the main thread, so hop back over to it
+            mainHandler.post {
+                // user might've left the page while this was loading
+                if (!isAdded || view == null) return@post
+
+                syncWithFirestore(usage, lastWeekStart, today)
+            }
+        }
+    }
+
+    // saves recent days to firestore and fills in older days from what was saved before
+    // (android only keeps ~7-10 days of usage, so firestore is how we remember last week)
+    private fun syncWithFirestore(
+        deviceUsage: Map<LocalDate, Map<String, Long>>,
+        lastWeekStart: LocalDate,
+        today: LocalDate
+    ) {
+        // daily totals from the phone, e.g. 2026-11-29 -> 720000
+        val deviceTotals = deviceUsage.mapValues { (_, apps) -> apps.values.sum() }
+
+        // not logged in -> just use what the phone has
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        if (uid == null) {
+            showWeeklyUsage(deviceTotals)
+            return
+        }
+
+        // users/{uid}/dailyUsage/{yyyy-MM-dd}
+        val usageRef = FirebaseFirestore.getInstance()
+            .collection("users").document(uid)
+            .collection("dailyUsage")
+
+        // dates are saved as yyyy-MM-dd text, which sorts the same as the actual dates
+        usageRef.whereGreaterThanOrEqualTo("date", lastWeekStart.toString())
+            .get()
+            .addOnSuccessListener { snapshot ->
+                // what was saved before: date -> total ms
+                val stored = snapshot.documents.associate { doc ->
+                    doc.id to (doc.getLong("totalMs") ?: 0L)
+                }
+
+                // keep whichever number is bigger for each day
+                // - a save from earlier today will be lower than the real total
+                // - a day android already deleted shows up as 0 on the phone
+                val merged = deviceTotals.mapValues { (day, total) ->
+                    maxOf(total, stored[day.toString()] ?: 0L)
+                }
+
+                saveRecentDays(usageRef, deviceUsage, stored, today)
+
+                if (!isAdded || view == null) return@addOnSuccessListener
+                showWeeklyUsage(merged)
+            }
+            .addOnFailureListener { e ->
+                // couldn't reach firestore -> fall back to the phone's numbers
+                Log.w(TAG, "failed to load saved usage", e)
+                if (!isAdded || view == null) return@addOnFailureListener
+                showWeeklyUsage(deviceTotals)
+            }
+    }
+
+    // writes the last 7 days (the phone still has full data for these) to firestore
+    private fun saveRecentDays(
+        usageRef: CollectionReference,
+        deviceUsage: Map<LocalDate, Map<String, Long>>,
+        stored: Map<String, Long>,
+        today: LocalDate
+    ) {
+        val oldestToSave = today.minusDays(6)
+        val batch = FirebaseFirestore.getInstance().batch()
+        var hasWrites = false
+
+        deviceUsage.forEach { (day, apps) ->
+            if (day.isBefore(oldestToSave)) return@forEach
+
+            // only write if the day is new or the total went up, so we don't waste writes
+            val total = apps.values.sum()
+            val saved = stored[day.toString()]
+            if (saved != null && total <= saved) return@forEach
+
+            val data = mapOf(
+                "date" to day.toString(),
+                "totalMs" to total,
+                "apps" to apps, // per app breakdown, e.g. {youtube=600000, instagram=120000}
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            batch.set(usageRef.document(day.toString()), data, SetOptions.merge())
+            hasWrites = true
+        }
+
+        // send all the writes at once
+        if (hasWrites) {
+            batch.commit().addOnFailureListener { e -> Log.w(TAG, "failed to save usage", e) }
+        }
+    }
+
+    // splits the 14 days into this week and last week and draws them on the chart
+    private fun showWeeklyUsage(totals: Map<LocalDate, Long>) {
+        if (totals.isEmpty()) return
+
+        // totals always starts at last week's sunday and ends today
+        val lastWeekStart = totals.keys.min()
+        val thisWeekStart = lastWeekStart.plusWeeks(1)
+        val today = totals.keys.max()
+
+        // 7 values each, sun-sat
+        // days later this week haven't happened yet, so they're null (not drawn)
+        val thisWeek = (0L until 7L).map { i ->
+            val day = thisWeekStart.plusDays(i)
+            if (day.isAfter(today)) null else totals[day] ?: 0L
+        }
+        val lastWeek = (0L until 7L).map { i ->
+            totals[lastWeekStart.plusDays(i)] ?: 0L
+        }
+
+        view?.findViewById<UsageChartView>(R.id.weeklyChartView)?.setData(thisWeek, lastWeek)
     }
 
     companion object {
