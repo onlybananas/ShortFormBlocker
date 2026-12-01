@@ -12,8 +12,11 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
@@ -70,6 +73,8 @@ class MetricsFragment : Fragment() {
                 ).show()
             }
         }
+
+        loadLeaderboard()
     }
 
     override fun onResume() {
@@ -186,6 +191,123 @@ class MetricsFragment : Fragment() {
         }
 
         view?.findViewById<UsageChartView>(R.id.weeklyChartView)?.setData(thisWeek, lastWeek)
+    }
+
+    private data class LeaderboardUser(
+        val name: String,
+        val username: String,
+        val totalMs: Long
+    )
+
+    // Shows the leaderboard with lowest screen times first
+    private fun showLeaderboard(users: List<LeaderboardUser>) {
+        val container = view?.findViewById<LinearLayout>(
+            R.id.leaderboardContainer
+        ) ?: return
+        // Clear old cards
+        container.removeAllViews()
+        val sortedUsers = users.sortedBy { it.totalMs }
+        // One card for each user
+        sortedUsers.forEachIndexed { index, user ->
+            val card = layoutInflater.inflate(
+                R.layout.item_leaderboard,
+                container,
+                false
+            )
+
+            card.findViewById<TextView>(R.id.rankTextView).text =
+                "${index + 1}"
+
+            card.findViewById<TextView>(R.id.nameTextView).text =
+                user.name
+
+            card.findViewById<TextView>(R.id.usernameTextView).text =
+                "@${user.username}"
+
+            card.findViewById<TextView>(R.id.timeTextView).text =
+                UsageStatsHelper.formatDuration(user.totalMs)
+
+            container.addView(card)
+        }
+    }
+
+    // Loads screen time for this week for you and friends
+    private fun loadLeaderboard() {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val db = FirebaseFirestore.getInstance()
+        // Start week on Sunday
+        val today = LocalDate.now()
+        val weekStart = today.with(
+            TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY)
+        )
+
+        db.collection("users").document(uid)
+            .collection("friends")
+            .get().addOnSuccessListener { snapshot ->
+                val userIds = (
+                        listOf(uid) + snapshot.documents.map { it.id }
+                        ).distinct()
+
+                val users = mutableListOf<LeaderboardUser>()
+                // Loads each user and displays leaderboard
+                fun loadNext(index: Int) {
+                    if (index >= userIds.size) {
+                        if (isAdded && view != null) {
+                            showLeaderboard(users)
+                        }
+                        return
+                    }
+
+                    val userId = userIds[index]
+                    // Get names and usernames
+                    db.collection("userDirectory").document(userId)
+                        .get().addOnSuccessListener { document ->
+
+                            val name = if (userId == uid) {
+                                "You"
+                            } else {
+                                document.getString("displayName")
+                                    ?: document.getString("username")
+                                    ?: "Unknown User"
+                            }
+
+                            val username = document.getString("username") ?: "unknown"
+                            // Get their daily usage for the week
+                            db.collection("users").document(userId)
+                                .collection("dailyUsage")
+                                .whereGreaterThanOrEqualTo(
+                                    "date", weekStart.toString()
+                                ).whereLessThanOrEqualTo(
+                                    "date", today.toString()
+                                ).get().addOnSuccessListener { usageSnapshot ->
+                                    // Skip the ones with no data
+                                    if (!usageSnapshot.isEmpty) {
+                                        val totalMs = usageSnapshot.documents.sumOf {
+                                            it.getLong("totalMs") ?: 0L
+                                        }
+                                        users.add(LeaderboardUser(name, username, totalMs))
+                                    }
+                                    loadNext(index + 1)
+                                }.addOnFailureListener { e ->
+                                    Log.w(TAG, "Failed to load weekly usage", e)
+                                    if (isAdded) {
+                                        Toast.makeText(
+                                            requireContext(),
+                                            "Couldn't load leaderboard usage",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    loadNext(index + 1)
+                                }
+                        }.addOnFailureListener { e ->
+                            Log.w(TAG, "Failed to load user profile", e)
+                            loadNext(index + 1)
+                        }
+                }
+                loadNext(0)
+            }.addOnFailureListener { e ->
+                Log.w(TAG, "Failed to load friends", e)
+            }
     }
 
     companion object {
