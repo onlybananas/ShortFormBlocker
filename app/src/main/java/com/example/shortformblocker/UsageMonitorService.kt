@@ -49,6 +49,20 @@ class UsageMonitorService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, UsageMonitorService::class.java))
         }
+
+        // the limit for a day in minutes (a pending limit kicks in once its date arrives, same as settings)
+        // also used by StreakHelper
+        fun limitFor(cache: SharedPreferences, app: String, day: String): Long {
+            val current = cache.getLong("${app}_limit", DEFAULT_LIMITS[app] ?: 60L)
+            val pendingDate = cache.getString("${app}_date", null)
+            return if (cache.contains("${app}_pending") && pendingDate != null && day >= pendingDate) {
+                cache.getLong("${app}_pending", current)
+            } else current
+        }
+
+        // targeted app limits added up, in ms
+        fun totalLimitMs(cache: SharedPreferences, day: String): Long =
+            DEFAULT_LIMITS.keys.sumOf { limitFor(cache, it, day) } * 60_000L
     }
 
     // background thread that runs check() every 30 sec
@@ -130,15 +144,6 @@ class UsageMonitorService : Service() {
                 }
             }
         }
-    }
-
-    // today's limit in minutes (a pending limit kicks in once its date arrives, same as settings)
-    private fun limitFor(cache: SharedPreferences, app: String, today: String): Long {
-        val current = cache.getLong("${app}_limit", DEFAULT_LIMITS[app] ?: 60L)
-        val pendingDate = cache.getString("${app}_date", null)
-        return if (cache.contains("${app}_pending") && pendingDate != null && today >= pendingDate) {
-            cache.getLong("${app}_pending", current)
-        } else current
     }
 
     // runs every 30 sec: if a tracked app is open, see if any alert is due
