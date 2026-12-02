@@ -1,20 +1,15 @@
 package com.example.shortformblocker
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -52,10 +47,6 @@ class SettingsFragment : Fragment() {
         val instagramPending = view.findViewById<TextView>(R.id.instagramPendingTextView)
         val warnSwitch = view.findViewById<MaterialSwitch>(R.id.switch_warn_before_limit)
         val remindSwitch = view.findViewById<MaterialSwitch>(R.id.switch_remind_if_ignored)
-
-        // Daily limit options
-        val options = arrayOf("15 min", "30 min", "45 min", "60 min", "75 min", "90 min", "120 min")
-        val values = arrayOf(15, 30, 45, 60, 75, 90, 120)
 
         // Get today's date or a later date
         fun date(daysFromToday: Int): String {
@@ -116,7 +107,6 @@ class SettingsFragment : Fragment() {
             pendingView: TextView
         ) {
             val appRef = userRef.collection("trackedApps").document(appName)
-            val title = appName.replaceFirstChar { it.uppercase() }
 
             // Display cached settings
             if (cache.contains("${appName}_limit")) {
@@ -181,77 +171,81 @@ class SettingsFragment : Fragment() {
                 }
             }
 
-            // Change daily limit
-            row.setOnClickListener {
-                AlertDialog.Builder(requireContext())
-                    .setTitle("$title Daily Limit")
-                    .setItems(options) { dialog, selectedIndex ->
-                        val newLimit = values[selectedIndex].toLong()
-                        changingLimit = true
-                        row.isEnabled = false
+            // Receive the limit from LimitDialogFragment
+            childFragmentManager.setFragmentResultListener(
+                "dailyLimitResult_$appName",
+                viewLifecycleOwner
+            ) { requestKey, result ->
 
-                        // Check current limit
-                        appRef.get().addOnSuccessListener { doc ->
-                            val currentLimit = doc.getLong("dailyLimitMin") ?: defaultLimit
-                            val tomorrow = date(1)
+                val newLimit = result.getLong("newLimit")
+                changingLimit = true
+                row.isEnabled = false
 
-                            val updates = if (newLimit == currentLimit) {
-                                mapOf(
-                                    "pendingLimitMin" to FieldValue.delete(),
-                                    "pendingLimitDate" to FieldValue.delete()
-                                )
-                            } else {
-                                mapOf(
-                                    "pendingLimitMin" to newLimit,
-                                    "pendingLimitDate" to tomorrow
-                                )
-                            }
+                // Check the current limit in Firebase
+                appRef.get().addOnSuccessListener { doc ->
+                    val currentLimit = doc.getLong("dailyLimitMin") ?: defaultLimit
+                    val tomorrow = date(1)
 
-                            // Save limit to Firestore
-                            appRef.update(updates)
-                                .addOnSuccessListener {
-                                    val pendingLimit =
-                                        if (newLimit == currentLimit) null else newLimit
+                    val updates = if (newLimit == currentLimit) {
+                        mapOf(
+                            "pendingLimitMin" to FieldValue.delete(),
+                            "pendingLimitDate" to FieldValue.delete()
+                        )
+                    } else {
+                        mapOf(
+                            "pendingLimitMin" to newLimit,
+                            "pendingLimitDate" to tomorrow
+                        )
+                    }
 
-                                    val pendingDate = if (pendingLimit == null) null else tomorrow
+                    // Save the limit
+                    appRef.update(updates).addOnSuccessListener {
 
-                                    // Update cache
-                                    saveLimitCache(appName, currentLimit, pendingLimit, pendingDate)
+                            val pendingLimit = if (newLimit == currentLimit) null else newLimit
+                            val pendingDate = if (pendingLimit == null) null else tomorrow
 
-                                    if (this@SettingsFragment.view === view) {
-                                        displayLimit(
-                                            limitView, pendingView,
-                                            currentLimit, pendingLimit, pendingDate
-                                        )
-                                    }
-                                }.addOnFailureListener {
-                                    if (isAdded) {
-                                        Toast.makeText(
-                                            requireContext(),
-                                            "Failed to save limit",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }.addOnCompleteListener {
-                                    changingLimit = false
-                                    if (this@SettingsFragment.view === view) {
-                                        row.isEnabled = true
-                                    }
-                                }
-                        }.addOnFailureListener {
-                            changingLimit = false
+                            saveLimitCache(appName, currentLimit, pendingLimit, pendingDate)
 
                             if (this@SettingsFragment.view === view) {
-                                row.isEnabled = true
+                                displayLimit(
+                                    limitView, pendingView,
+                                    currentLimit, pendingLimit, pendingDate
+                                )
+                            }
+                        }.addOnFailureListener {
+                            if (isAdded) {
                                 Toast.makeText(
                                     requireContext(),
-                                    "Failed to load limit",
+                                    "Failed to save limit",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
+                        }.addOnCompleteListener {
+                            changingLimit = false
+                            if (this@SettingsFragment.view === view) {
+                                row.isEnabled = true
+                            }
                         }
-                    }.setNegativeButton("Cancel", null)
-                    .show()
+                }.addOnFailureListener {
+                    changingLimit = false
+
+                    if (this@SettingsFragment.view === view) {
+                        row.isEnabled = true
+                        Toast.makeText(
+                            requireContext(),
+                            "Failed to load limit",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+
+            // Open the rotation-safe dialog
+            row.setOnClickListener {
+                if (!changingLimit) {
+                    LimitDialogFragment.newInstance(appName)
+                        .show(childFragmentManager, "limitDialog_$appName")
+                }
             }
         }
 
@@ -308,7 +302,7 @@ class SettingsFragment : Fragment() {
 
         // Change password
         view.findViewById<View>(R.id.row_change_password).setOnClickListener {
-            showChangePasswordDialog(auth)
+            ChangePasswordDialogFragment().show(childFragmentManager, "changePasswordDialog")
         }
 
         // Log out
@@ -321,83 +315,5 @@ class SettingsFragment : Fragment() {
             startActivity(intent)
             requireActivity().finish()
         }
-    }
-
-    // Display change password dialog box
-    private fun showChangePasswordDialog(auth: FirebaseAuth) {
-        val user = auth.currentUser ?: return
-        val email = user.email ?: return
-
-        val current = EditText(requireContext()).apply { hint = "Current Password" }
-        val new = EditText(requireContext()).apply { hint = "New Password" }
-        val confirm = EditText(requireContext()).apply { hint = "Confirm New Password" }
-
-        val fields = listOf(current, new, confirm)
-        val layout = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        // Hide password text
-        fields.forEach {
-            it.setSingleLine(true)
-            it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            layout.addView(it)
-        }
-
-        val dialog = AlertDialog.Builder(requireContext())
-            .setTitle("Change Password")
-            .setView(layout)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save", null)
-            .create()
-
-        dialog.setOnShowListener {
-            val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-
-            saveButton.setOnClickListener {
-                val oldPassword = current.text.toString()
-                val newPassword = new.text.toString()
-                val confirmation = confirm.text.toString()
-                // Validate password fields
-                val error = when {
-                    oldPassword.isEmpty() || newPassword.isEmpty() || confirmation.isEmpty() ->
-                        "All fields are required"
-                    newPassword != confirmation -> "Passwords do not match"
-                    newPassword.length < 6 -> "Password must be at least 6 characters"
-                    newPassword == oldPassword -> "New password must be different"
-                    else -> null
-                }
-
-                if (error != null) {
-                    Toast.makeText(requireContext(), error, Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-
-                saveButton.isEnabled = false
-                // Verify current password
-                val credential = EmailAuthProvider.getCredential(email, oldPassword)
-
-                user.reauthenticate(credential)
-                    .addOnSuccessListener {
-                        user.updatePassword(newPassword)
-                            .addOnSuccessListener {
-                                dialog.dismiss()
-                                if (isAdded) Toast.makeText(
-                                    requireContext(), "Password updated", Toast.LENGTH_SHORT
-                                ).show()
-                            }.addOnFailureListener {
-                                saveButton.isEnabled = true
-                                if (isAdded) Toast.makeText(
-                                    requireContext(), "Failed to update password", Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                    }.addOnFailureListener {
-                        saveButton.isEnabled = true
-                        if (isAdded) Toast.makeText(
-                            requireContext(), "Incorrect current password", Toast.LENGTH_SHORT
-                        ).show()
-                    }
-            }
-        }
-        dialog.show()
     }
 }
