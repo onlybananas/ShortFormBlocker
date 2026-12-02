@@ -2,6 +2,8 @@ package com.example.shortformblocker
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.fragment.app.Fragment
 import android.view.LayoutInflater
 import android.view.View
@@ -13,6 +15,8 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import androidx.core.content.edit
+import java.time.LocalDate
+import java.util.concurrent.Executors
 
 // TODO: Rename parameter arguments, choose names that match
 // the fragment initialization parameters, e.g. ARG_ITEM_NUMBER
@@ -29,6 +33,10 @@ class HomeFragment : Fragment() {
     private var param1: String? = null
     private var param2: String? = null
     private var isBindingSwitches = false
+
+    // background thread for reading usage stats + handler to get back to the ui thread
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,7 +64,6 @@ class HomeFragment : Fragment() {
         val greetingTextView = view.findViewById<TextView>(R.id.greetingTextView)
         val youtubeSwitch = view.findViewById<MaterialSwitch>(R.id.youtubeSwitch)
         val instagramSwitch = view.findViewById<MaterialSwitch>(R.id.instagramSwitch)
-        val streakCountTextView = view.findViewById<TextView>(R.id.streakCountTextView)
         val profileContainer = view.findViewById<View>(R.id.profileContainer)
 
         // Profile button
@@ -79,7 +86,7 @@ class HomeFragment : Fragment() {
         val cachedYoutube = prefs.getBoolean("yt_$uid", false)
         val cachedInstagram = prefs.getBoolean("ig_$uid", false)
         val cachedStreak = prefs.getLong("streak_$uid", 0L)
-        streakCountTextView.text = cachedStreak.toString()
+        showStreak(view, cachedStreak)
 
         isBindingSwitches = true
         youtubeSwitch.isChecked = cachedYoutube
@@ -101,7 +108,7 @@ class HomeFragment : Fragment() {
                 .set(mapOf("blockShortFormOnly" to isChecked), SetOptions.merge())
         }
 
-        // Update name and streak from db, update screen, save to SharedPreferences
+        // Update name from db, update screen, save to SharedPreferences
         userRef.get()
             .addOnSuccessListener { doc ->
                 if (!isAdded) return@addOnSuccessListener
@@ -112,9 +119,6 @@ class HomeFragment : Fragment() {
                 } else {
                     greetingTextView.text = "Hello, User!"
                 }
-                val currentStreak = doc.getLong("currentStreak") ?: 0L
-                streakCountTextView.text = currentStreak.toString()
-                prefs.edit { putLong("streak_$uid", currentStreak) }
             }
             .addOnFailureListener { e ->
                 if (!isAdded) return@addOnFailureListener
@@ -154,6 +158,47 @@ class HomeFragment : Fragment() {
                     Toast.LENGTH_SHORT
                 ).show()
             }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // recheck the streak every time the page shows up (e.g. coming back from youtube)
+        refreshStreak()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        executor.shutdown()
+    }
+
+    // reads the phone's usage in the background, then works out the streak with StreakHelper
+    private fun refreshStreak() {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val appContext = requireContext().applicationContext
+        val today = LocalDate.now()
+
+        executor.execute {
+            // the phone only keeps ~7-10 days, anything older comes from firestore
+            val deviceUsage = if (UsageStatsHelper.hasUsageAccess(appContext)) {
+                UsageStatsHelper.usageForDays(appContext, (0L until 10L).map { today.minusDays(it) })
+            } else emptyMap()
+
+            mainHandler.post {
+                if (!isAdded || view == null) return@post
+                StreakHelper.update(appContext, uid, deviceUsage, today) { streak ->
+                    val root = view ?: return@update
+                    showStreak(root, streak.current)
+                    appContext.getSharedPreferences("home_cache", Context.MODE_PRIVATE)
+                        .edit { putLong("streak_$uid", streak.current) }
+                }
+            }
+        }
+    }
+
+    // "1 Day" vs "5 Days"
+    private fun showStreak(root: View, streak: Long) {
+        root.findViewById<TextView>(R.id.streakCountTextView).text = streak.toString()
+        root.findViewById<TextView>(R.id.streakDaysTextView).text = if (streak == 1L) "Day" else "Days"
     }
 
     companion object {
